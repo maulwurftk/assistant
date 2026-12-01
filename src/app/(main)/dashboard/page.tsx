@@ -7,7 +7,16 @@ import { OpenSlotsCard } from '@/components/open-slots-card'
 import { StatCard } from '@/components/stat-card'
 import { KpiTile } from '@/components/kpi-tile'
 import { CalendarSubscribeCard } from '@/components/calendar-subscribe-card'
-import { entryDurationMinutes, calculatePay, formatCurrency } from '@/lib/payroll'
+import { entryDurationMinutes, calculatePay, formatCurrency, grossFromBezirkRate, ratesFromSettings } from '@/lib/payroll'
+
+// Stundensatz, gegen den die Minijobgrenze geprüft wird: im Bezirk-Modus ist
+// hourly_rate der Bezirk-Pauschalsatz inkl. AG-Abgaben – für die Grenze zählt
+// aber nur der tatsächliche Bruttolohn.
+function minijobPayRate(settings: any, kvPflicht: boolean): number {
+  const hourly = Number(settings?.hourly_rate ?? 0)
+  if (!settings?.bezirk_mode || hourly <= 0) return hourly
+  return grossFromBezirkRate(hourly, Number(settings?.uv_rate ?? 1.6), kvPflicht, ratesFromSettings(settings))
+}
 import { format, startOfMonth, endOfMonth } from 'date-fns'
 import { de } from 'date-fns/locale'
 import Link from 'next/link'
@@ -82,9 +91,9 @@ export default async function DashboardPage() {
           .eq('assigned_to', user.id)
           .gte('date', monthStart)
           .lte('date', monthEnd),
-        supabase.from('payroll_settings').select('hourly_rate, currency').limit(1).single(),
+        supabase.from('payroll_settings').select('*').limit(1).single(),
       ])
-      const hourlyRate = (settingsRow as any)?.hourly_rate ?? 0
+      const hourlyRate = minijobPayRate(settingsRow, (profile as any).kv_pflicht !== false)
       const currency = (settingsRow as any)?.currency ?? 'EUR'
       if (hourlyRate > 0) {
         const minutes = (ownMonthSlots ?? []).reduce(
@@ -265,7 +274,7 @@ export default async function DashboardPage() {
 
   const { data: settingsRow } = await supabase
     .from('payroll_settings')
-    .select('hourly_rate, monthly_budget, currency')
+    .select('*')
     .limit(1)
     .single()
 
@@ -289,10 +298,11 @@ export default async function DashboardPage() {
   const hoursRows = (assistants ?? [])
     .map((a) => {
       const minutes = minutesByAssistant.get(a.id) ?? 0
-      const cost = calculatePay(minutes, hourlyRate)
+      const payRate = minijobPayRate(settingsRow, a.kv_pflicht !== false)
+      const cost = calculatePay(minutes, payRate)
       const limit = a.minijob_limit
-      const hasLimit = typeof limit === 'number' && limit > 0 && hourlyRate > 0
-      const limitMinutes = hasLimit ? (limit! / hourlyRate) * 60 : null
+      const hasLimit = typeof limit === 'number' && limit > 0 && payRate > 0
+      const limitMinutes = hasLimit ? (limit! / payRate) * 60 : null
       const remainingMinutes = hasLimit ? Math.max(0, limitMinutes! - minutes) : null
       const remainingBudget = hasLimit ? Math.max(0, limit! - cost) : null
       const limitPct = hasLimit ? Math.round((minutes / limitMinutes!) * 100) : null
